@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Calculator, ChevronDown, ArrowRight, TrendingUp, Zap, SlidersHorizontal, RefreshCw, CreditCard, Landmark } from 'lucide-react';
+import { Calculator, ChevronDown, ArrowRight, TrendingUp, Zap, SlidersHorizontal, RefreshCw, CreditCard, Landmark, Briefcase } from 'lucide-react';
 import { SimuladorFuturo } from './SimuladorFuturo';
+import { SimuladorCLT } from './SimuladorCLT';
 import { FinancialTable, Bank, Convenio } from '../types';
 import type { AuthUser } from '../hooks/useAuth';
 
@@ -47,7 +48,7 @@ interface SimulatorProps {
 }
 
 export function Simulator({ onSendProposal, isAdmin = false, corretor }: SimulatorProps) {
-  const [mode, setMode] = useState<'parcela' | 'credito' | 'compra-divida' | 'cartao-futuro' | 'emprestimo-futuro'>('parcela');
+  const [mode, setMode] = useState<'parcela' | 'credito' | 'compra-divida' | 'cartao-futuro' | 'emprestimo-futuro' | 'clt'>('parcela');
   const [inputVal, setInputVal] = useState('');
   const [dividaVal, setDividaVal] = useState('');
 
@@ -240,6 +241,7 @@ export function Simulator({ onSendProposal, isAdmin = false, corretor }: Simulat
         { key: 'compra-divida',     label: 'Compra de Dívida',        icon: <RefreshCw className="w-3.5 h-3.5" /> },
         { key: 'cartao-futuro',     label: 'SIAPE Cartão Futuro',     icon: <CreditCard className="w-3.5 h-3.5" /> },
         { key: 'emprestimo-futuro', label: 'SIAPE Empréstimo Futuro', icon: <Landmark className="w-3.5 h-3.5" /> },
+        { key: 'clt',               label: 'Novo CLT',                icon: <Briefcase className="w-3.5 h-3.5" /> },
       ] as const).map(m => (
         <button
           key={m.key}
@@ -260,6 +262,26 @@ export function Simulator({ onSendProposal, isAdmin = false, corretor }: Simulat
       ))}
     </div>
   );
+
+  if (mode === 'clt') {
+    return (
+      <div className="p-6 max-w-[1400px] mx-auto">
+        <div className="mb-6">
+          <h1 className="page-title">Simulador Financeiro</h1>
+          <p className="page-subtitle">
+            Novo CLT: digite o valor liberado e veja a comissão de cada tabela
+          </p>
+        </div>
+        {modeToggle}
+        <SimuladorCLT
+          tables={allTables}
+          loading={dataLoading}
+          isAdmin={isAdmin}
+          onSendProposal={data => onSendProposal(data)}
+        />
+      </div>
+    );
+  }
 
   if (mode === 'cartao-futuro' || mode === 'emprestimo-futuro') {
     return (
