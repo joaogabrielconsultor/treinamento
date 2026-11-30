@@ -933,6 +933,7 @@ app.post('/api/consignado/sessao', auth, adminOnly, async (req, res) => {
      ON CONFLICT (key) DO UPDATE SET value = $1, updated_at = now()`,
     [jsessionid.trim()]
   );
+  lembrarSetting('consignado_jsessionid', jsessionid.trim());
   const ativa = await pingSession(jsessionid.trim());
   res.json({ ok: true, ativa });
 });
@@ -1393,6 +1394,29 @@ async function setSetting(key, value) {
      ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()`,
     [key, value ?? '']
   );
+  lembrarSetting(key, value);
+}
+
+// ─── CACHE DE CONFIGURAÇÕES PARA AS ROTINAS AUTOMÁTICAS ──────────────────────
+// O banco (Neon) "dorme" depois de alguns minutos sem consulta e só gasta cota
+// enquanto está acordado. As rotinas que rodam sozinhas (sync Cakto, ping do
+// consignado) liam o app_settings a cada poucos minutos e não deixavam o banco
+// dormir nunca. Aqui guardamos essas chaves na memória do servidor: o banco é
+// lido no máximo a cada 6 h, e quem salva a configuração já atualiza a memória.
+const settingsMem = new Map(); // key -> { value, at }
+const SETTINGS_TTL = 6 * 60 * 60 * 1000;
+
+async function getSettingMem(key) {
+  const c = settingsMem.get(key);
+  if (c && Date.now() - c.at < SETTINGS_TTL) return c.value;
+  const { rows } = await pool.query('SELECT value FROM app_settings WHERE key = $1', [key]);
+  const value = rows[0]?.value || '';
+  settingsMem.set(key, { value, at: Date.now() });
+  return value;
+}
+
+function lembrarSetting(key, value) {
+  settingsMem.set(key, { value: value ?? '', at: Date.now() });
 }
 
 app.get('/api/admin/cakto-config', auth, masterOnly, async (req, res) => {
@@ -1410,8 +1434,10 @@ app.put('/api/admin/cakto-config', auth, masterOnly, async (req, res) => {
 
 // Autentica na Cakto (OAuth2) e devolve um access_token
 async function caktoToken() {
-  const { rows } = await pool.query("SELECT key, value FROM app_settings WHERE key IN ('cakto_client_id','cakto_client_secret')");
-  const s = Object.fromEntries(rows.map(r => [r.key, r.value]));
+  const s = {
+    cakto_client_id: await getSettingMem('cakto_client_id'),
+    cakto_client_secret: await getSettingMem('cakto_client_secret'),
+  };
   if (!s.cakto_client_id || !s.cakto_client_secret) throw new Error('Configure o Client ID e o Client Secret da Cakto.');
   const body = new URLSearchParams({ client_id: s.cakto_client_id, client_secret: s.cakto_client_secret });
   const r = await fetch('https://api.cakto.com.br/public_api/token/', {
@@ -1490,8 +1516,15 @@ app.post('/api/admin/cakto/sync', auth, masterOnly, async (req, res) => {
   catch (err) { res.status(400).json({ error: err.message }); }
 });
 
-// Sincronização automática com a Cakto a cada 5 min (só roda se as chaves estiverem configuradas)
-setInterval(() => { syncCaktoOrders().catch(() => {}); }, 5 * 60 * 1000);
+// Sincronização automática com a Cakto a cada 1 h (só roda se as chaves estiverem configuradas).
+// Pagamentos novos chegam na hora pelo webhook; esta rotina só pega o que o webhook perdeu.
+// Era a cada 5 min, o que mantinha o banco acordado 24 h e estourava a cota do Neon.
+setInterval(async () => {
+  try {
+    if (!(await getSettingMem('cakto_client_id')) || !(await getSettingMem('cakto_client_secret'))) return;
+    await syncCaktoOrders();
+  } catch {}
+}, 60 * 60 * 1000);
 
 // ─── CONVÊNIOS ────────────────────────────────────────────────────────────────
 app.get('/api/convenios', auth, async (req, res) => {
@@ -3615,7 +3648,7 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`Servidor rodando na porta ${PORT}`);
   initDb().catch((err) => console.error('Erro ao inicializar banco:', err.message));
   startPingInterval(async () => {
-    const { rows } = await pool.query("SELECT value FROM app_settings WHERE key = 'consignado_jsessionid'");
-    return rows[0]?.value || null;
+    // Lê da memória (banco no máx. a cada 6 h) para o ping de 20 min não acordar o banco.
+    return (await getSettingMem('consignado_jsessionid')) || null;
   });
 });
